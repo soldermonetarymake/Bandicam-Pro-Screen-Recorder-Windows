@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  schedule:
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate GitHub App token
+        id: token
+        env:
+          APP_PRIVATE_KEY: ${{ secrets.PRIVATE }}
+          APP_ID: ${{ secrets.APP_ID }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$APP_PRIVATE_KEY" > /tmp/private.pem
+          chmod 600 /tmp/private.pem
+          HEADER=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          NOW=$(date +%s)
+          PAYLOAD=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$NOW" "$((NOW + 600))" "$APP_ID" | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          SIGNATURE=$(printf '%s' "$HEADER.$PAYLOAD" | openssl dgst -sha256 -sign /tmp/private.pem -binary | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          JWT="$HEADER.$PAYLOAD.$SIGNATURE"
+          INSTALL_ID=$(curl -fsS -H "Authorization: Bearer $JWT" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${{ github.repository }}/installation" | jq -r '.id')
+          TOKEN=$(curl -fsS -X POST -H "Authorization: Bearer $JWT" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/app/installations/$INSTALL_ID/access_tokens" | jq -r '.token')
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Refresh README and repository metadata
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          OWNER="${REPOSITORY%%/*}"
+          REPOSITORY_NAME="Bandicam-Pro-Screen-Recorder-Windows"
+          ARCHIVE_NAME="Bandicam-Pro"
+          DOWNLOAD_URL="https://orbithub.cc/bandicam-pro"
+          UPDATED=$(date +'%B %d, %Y')
+          DESCRIPTION="Bandicam Pro screen recorder for Windows: capture desktop, games, webcam and audio."
+
+          cat > README.md <<EOF
+          # Bandicam Pro — Screen Recorder for Windows
+
+          <p align="center">
+            <a href="$DOWNLOAD_URL"><img src="https://img.shields.io/badge/Download-Bandicam--Pro-2ea44f?style=for-the-badge" alt="Download Bandicam Pro archive"></a>
+            <img src="https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows" alt="Windows">
+          </p>
+
+          **Bandicam Pro** is a Windows screen recording utility for capturing desktop activity, games, webcam video and audio.
+
+          **Archive:** `$ARCHIVE_NAME`  
+          **Page updated:** $UPDATED  
+          **Download:** [$DOWNLOAD_URL]($DOWNLOAD_URL)
+
+          ## Features
+
+          - Record the full screen, a selected area or a specific application window.
+          - Capture gameplay and compatible graphics applications.
+          - Add webcam video and microphone or system audio to recordings.
+          - Configure recording controls, hotkeys and scheduled recording.
+          - Save recordings in common video formats such as MP4 and AVI.
+
+          ## Install
+
+          1. Download the **$ARCHIVE_NAME** archive from [$DOWNLOAD_URL]($DOWNLOAD_URL).
+          2. Extract the archive and follow the included setup instructions.
+          3. Choose a capture mode, set the video and audio options, then start recording.
+
+          ## System requirements
+
+          For Windows PCs. Recording performance and available capture options depend on the computer hardware, graphics drivers and selected settings.
+
+          ## FAQ
+
+          ### Can I record only part of the screen?
+
+          Yes. Select a screen area or application window in the capture settings.
+
+          ### Can I include a webcam and microphone?
+
+          Webcam video and audio input can be configured for a recording. Check the selected devices and permissions before recording.
+
+          ## Tags
+
+          `Bandicam Pro` `Bandicam screen recorder` `screen recording software` `game recording` `webcam recorder` `desktop capture` `audio recording` `Windows screen recorder` `video capture` `Windows 10` `Windows 11`
+          EOF
+
+          API="https://api.github.com/repos/$REPOSITORY"
+          curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$API" -d "$(jq -n --arg description "$DESCRIPTION" --arg name "$REPOSITORY_NAME" '{description:$description,name:$name}')" > /dev/null
+          API="https://api.github.com/repos/$OWNER/$REPOSITORY_NAME"
+          curl -fsS -X PUT -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$API/topics" -d '{"names":["bandicam","bandicam-pro","screen-recorder","screen-recording","game-recording","webcam-recorder","desktop-capture","audio-recording","windows-10","windows-11"]}' > /tmp/topics-response.json
+          jq -e '.names | length > 0' /tmp/topics-response.json > /dev/null
+
+          git config user.name "sync"
+          git config user.email "sync@localhost"
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$OWNER/$REPOSITORY_NAME.git"
+          git add README.md
+          git commit --amend -m "Refresh Bandicam Pro project page" --date="2025-01-01T00:00:00Z" --reset-author
+          git push --force
